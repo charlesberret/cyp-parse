@@ -7,10 +7,12 @@ Each email is saved with a filename based on its date.
 """
 
 import argparse
-import os
 import re
+from collections import Counter
 from pathlib import Path
 from typing import Optional
+
+from splitter_csv import parse_message, split_messages
 
 
 def parse_arguments() -> argparse.Namespace:
@@ -31,78 +33,22 @@ def parse_arguments() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def extract_date_filename(message: str) -> Optional[str]:
+def date_to_filename(date: str) -> Optional[str]:
     """
-    Extract a filename-safe date string from an email message.
+    Convert a Date header to a filename-safe string.
 
     Args:
-        message: The raw email message text.
+        date: The Date header value, with or without a leading weekday.
 
     Returns:
-        A sanitized date string suitable for a filename, or None if no date found.
+        A string such as '21_Sep_1992_13-24-27', or None if there is no time.
     """
-    match = re.search(r'Date: .*, (.* \d{2}:\d{2}:\d{2})', message)
+    match = re.search(r'(?:.*, *)?(.* \d{1,2}:\d{2}(?::\d{2})?)', date)
     if not match:
         return None
 
-    fname = match.group(1)
-    fname = fname.replace(' ', '_')
-    fname = fname.replace(':', '-')
-    # Remove any other problematic characters
-    fname = re.sub(r'[<>:"/\\|?*]', '', fname)
-    return fname
-
-
-def extract_plain_text_content(message: str) -> str:
-    """
-    Extract plain text content from an email message.
-
-    Args:
-        message: The raw email message text.
-
-    Returns:
-        The plain text body of the email, or the full message if extraction fails.
-    """
-    match = re.search(r'From: .*Content-Type: text/plain(.*)', message, flags=re.DOTALL)
-    if match:
-        return match.group(1)
-    return message
-
-
-def get_unique_filename(base_path: Path, extension: str = '.txt') -> Path:
-    """
-    Generate a unique filename by appending a counter if the file already exists.
-
-    Args:
-        base_path: The desired file path without extension.
-        extension: The file extension to use.
-
-    Returns:
-        A unique file path that doesn't exist.
-    """
-    candidate = base_path.with_suffix(extension)
-    if not candidate.exists():
-        return candidate
-
-    counter = 1
-    while True:
-        candidate = base_path.parent / f"{base_path.name}_{counter}{extension}"
-        if not candidate.exists():
-            return candidate
-        counter += 1
-
-
-def split_messages(file_text: str) -> list[str]:
-    """
-    Split a mailing list archive into individual messages.
-
-    Args:
-        file_text: The full text of the mailing list archive.
-
-    Returns:
-        A list of individual email messages.
-    """
-    return re.split(r'From .*@.* \d{2}:\d{2}:\d{2} \d{4}', file_text)
+    fname = match.group(1).strip().replace(' ', '_').replace(':', '-')
+    return re.sub(r'[<>"/\\|?*]', '', fname)
 
 
 def main() -> None:
@@ -137,26 +83,30 @@ def main() -> None:
 
     processed_count = 0
     skipped_count = 0
+    name_counts: Counter[str] = Counter()
 
     for message in messages:
         if not message.strip():
             continue
 
-        fname = extract_date_filename(message)
+        headers, body = parse_message(message)
+        fname = date_to_filename(headers.get('date', ''))
         if not fname:
             skipped_count += 1
             continue
 
-        content = extract_plain_text_content(message)
-        base_path = output_dir / fname
-        output_path = get_unique_filename(base_path)
+        # Number messages sharing a timestamp. Counting within this run, rather
+        # than checking the disk, means a rerun replaces its earlier output.
+        suffix = f"_{name_counts[fname]}" if name_counts[fname] else ''
+        name_counts[fname] += 1
+        output_path = output_dir / f"{fname}{suffix}.txt"
 
         with open(output_path, 'w', encoding='utf-8') as f:
-            f.write(content)
+            f.write(body)
 
         processed_count += 1
 
-    print(f"Processed {processed_count} messages, skipped {skipped_count} (no date found).")
+    print(f"Processed {processed_count} messages, skipped {skipped_count} (no usable date).")
 
 
 if __name__ == '__main__':

@@ -1,0 +1,51 @@
+import unittest
+
+from splitter import date_to_filename
+from splitter_csv import build_edges, parse_email_message, split_messages
+
+SEP = 'From a@example.com Mon, 21 Sep 92 13:24:27 1992\n'
+
+
+def message(msg_id, subject, body='Hello', extra=''):
+    return (f'{SEP}From: a@example.com\nDate: Mon, 21 Sep 1992 13:24:27 +0000\n'
+            f'Subject: {subject}\nMessage-Id: <{msg_id}@x>\n{extra}\n{body}\n\n')
+
+
+def parse(text):
+    nodes = [parse_email_message(m, i) for i, m in enumerate(split_messages(text))
+             if m.strip()]
+    return nodes, {(e.source, e.target) for e in build_edges(nodes)}
+
+
+class SplitterTests(unittest.TestCase):
+    def test_quoted_headers_and_separators_stay_in_body(self):
+        body = f'> {SEP}> To: b@example.com\nTo: c@example.com\nIn-Reply-To: <z@x>'
+        nodes, _ = parse(message('1', 'Hi', body))
+        self.assertEqual(len(nodes), 1)
+        self.assertEqual(nodes[0].body, body)
+        self.assertEqual((nodes[0].to_author, nodes[0].in_reply_to), ('', ''))
+        self.assertEqual(nodes[0].message_id, '<1@x>')
+
+    def test_in_reply_to_is_not_read_as_to(self):
+        nodes, edges = parse(message('1', 'Hi') + message(
+            '2', 'Other', extra='In-Reply-To: Your message <1@x>\n'))
+        self.assertEqual(nodes[1].to_author, '')
+        self.assertEqual(edges, {('<2@x>', '<1@x>')})
+
+    def test_subject_edges(self):
+        _, edges = parse(message('1', 'Hi') + message('2', 'Re: RE: hi')
+                         + message('3', 'Hi everyone'))
+        self.assertEqual(edges, {('<2@x>', '<1@x>')})
+
+    def test_missing_subjects_are_not_linked(self):
+        _, edges = parse(message('1', 'No Subject') + message('2', 'No Subject'))
+        self.assertEqual(edges, set())
+
+    def test_date_filenames(self):
+        for date in ('Mon, 21 Sep 1992 13:24:27 +0000', '21 Sep 1992 13:24:27 GMT'):
+            self.assertEqual(date_to_filename(date), '21_Sep_1992_13-24-27')
+        self.assertIsNone(date_to_filename(''))
+
+
+if __name__ == '__main__':
+    unittest.main()
