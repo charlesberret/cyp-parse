@@ -11,10 +11,10 @@ def message(msg_id, subject, body='Hello', extra=''):
             f'Subject: {subject}\nMessage-Id: <{msg_id}@x>\n{extra}\n{body}\n\n')
 
 
-def parse(text):
+def parse(text, sparse=False):
     nodes = [parse_email_message(m, i) for i, m in enumerate(split_messages(text))
              if m.strip()]
-    return nodes, {(e.source, e.target) for e in build_edges(nodes)}
+    return nodes, {(e.source, e.target) for e in build_edges(nodes, sparse)}
 
 
 class SplitterTests(unittest.TestCase):
@@ -40,6 +40,15 @@ class SplitterTests(unittest.TestCase):
     def test_missing_subjects_are_not_linked(self):
         _, edges = parse(message('1', 'No Subject') + message('2', 'No Subject'))
         self.assertEqual(edges, set())
+
+    def test_sparse_edges(self):
+        text = (message('1', 'Hi') + message('2', 'Re: Hi') + message('3', 'Re: Hi')
+                + message('4', 'Re: Hi', extra='In-Reply-To: <1@x>\n')
+                + message('5', 'Re: Hi', extra='In-Reply-To: <absent@x>\n')
+                + message('6', 'No Subject') + message('7', 'No Subject'))
+        _, edges = parse(text, sparse=True)
+        self.assertEqual(edges, {('<2@x>', '<1@x>'), ('<3@x>', '<2@x>'),
+                                 ('<4@x>', '<1@x>'), ('<5@x>', '<4@x>')})
 
     def test_date_filenames(self):
         for date in ('Mon, 21 Sep 1992 13:24:27 +0000', '21 Sep 1992 13:24:27 GMT'):

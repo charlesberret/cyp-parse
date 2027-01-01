@@ -72,6 +72,12 @@ def parse_arguments() -> argparse.Namespace:
         default='.',
         help='Directory to save output files (default: current directory)'
     )
+    parser.add_argument(
+        '--sparse',
+        action='store_true',
+        help='Link each message only to the one it replies to, falling back to '
+             'the previous message with the same subject'
+    )
     return parser.parse_args()
 
 
@@ -166,19 +172,23 @@ def parse_email_message(message: str, index: int) -> Optional[EmailNode]:
     )
 
 
-def build_edges(nodes: list[EmailNode]) -> list[EmailEdge]:
+def build_edges(nodes: list[EmailNode], sparse: bool = False) -> list[EmailEdge]:
     """
     Build edges between email nodes based on threading relationships.
 
-    Every message links to all earlier messages with the same subject, so the
-    number of edges grows with the square of the size of each thread.
+    By default, every message links to all earlier messages with the same
+    subject, so edges grow with the square of the size of each thread. In sparse
+    mode, each message has at most one edge: to the message it replies to or, if
+    that is unknown or not in the archive, to the previous one on the subject.
+
     Edges are created based on:
     1. Message-ID to In-Reply-To matching (explicit threading)
     2. Normalized subject matching (implicit threading), except for messages
        with no subject, which are otherwise unrelated
 
     Args:
-        nodes: List of EmailNode objects.
+        nodes: List of EmailNode objects, in archive order.
+        sparse: Whether to link each message to at most one other.
 
     Returns:
         List of EmailEdge objects representing relationships.
@@ -204,13 +214,23 @@ def build_edges(nodes: list[EmailNode]) -> list[EmailEdge]:
             edges.append(EmailEdge(source=source_id, target=target_id))
             seen_edges.add(edge_key)
 
+    previous_on_subject: dict[str, EmailNode] = {}
+
     for node in nodes:
         # Check for explicit In-Reply-To threading
-        if node.in_reply_to and node.in_reply_to in id_to_node:
+        has_parent = node.in_reply_to in id_to_node and node.in_reply_to != node.message_id
+        if has_parent:
             add_edge(node.message_id, node.in_reply_to)
 
         # Check for subject-based threading
         normalized = normalize_subject(node.subject)
+        if sparse:
+            if not has_parent and normalized in previous_on_subject:
+                add_edge(node.message_id, previous_on_subject[normalized].message_id)
+            if normalized in subject_to_nodes:
+                previous_on_subject[normalized] = node
+            continue
+
         for related_node in subject_to_nodes.get(normalized, []):
             # Only link to earlier messages (by index) to avoid duplicates
             if related_node.index >= node.index:
@@ -282,7 +302,7 @@ def main() -> None:
             skipped_count += 1
 
     # Build edges between nodes
-    all_edges = build_edges(all_nodes)
+    all_edges = build_edges(all_nodes, sparse=args.sparse)
 
     # Write nodes CSV
     with open(nodefile, 'w', encoding='utf-8', newline='') as nf:

@@ -13,4 +13,8 @@ an earlier one it replies to (`In-Reply-To`), or to every earlier message with t
 same subject, ignoring `Re:` and `Fwd:`. Messages with no subject are linked only
 by `In-Reply-To`.
 
+Add `--sparse` to `splitter_csv.py` to give each message at most one edge: to the
+message it replies to or, if that is unknown or not in the archive, to the previous
+message with the same subject. This is closer to who answered whom.
+
 Run the tests with `python3 -m unittest`.
