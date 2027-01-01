@@ -20,4 +20,8 @@ message with the same subject. This is closer to who answered whom.
 The `Basis` column in the edges file is `reply` for links from an `In-Reply-To`
 header and `subject` for links inferred from matching subjects.
 
+Exact copies of a message are dropped. Other messages sharing an ID get a numbered
+one, such as `<id>#2`, and messages with an empty ID get `generated-N`. A reply to a
+shared ID is linked to the closest earlier message that had it.
+
 Run the tests with `python3 -m unittest`.

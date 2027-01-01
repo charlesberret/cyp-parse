@@ -1,7 +1,8 @@
 import unittest
 
 from splitter import date_to_filename
-from splitter_csv import build_edges, decode_line, parse_email_message, split_messages
+from splitter_csv import (build_edges, clean_repeated_ids, decode_line,
+                          parse_email_message, split_messages)
 
 SEP = 'From a@example.com Mon, 21 Sep 92 13:24:27 1992\n'
 
@@ -14,6 +15,7 @@ def message(msg_id, subject, body='Hello', extra=''):
 def parse(text, sparse=False):
     nodes = [parse_email_message(m, i) for i, m in enumerate(split_messages(text))
              if m.strip()]
+    nodes = clean_repeated_ids(nodes)
     return nodes, {(e.source, e.target) for e in build_edges(nodes, sparse)}
 
 
@@ -70,6 +72,23 @@ class SplitterTests(unittest.TestCase):
         sparse = {(e.source, e.target): e.basis for e in build_edges(nodes, sparse=True)}
         self.assertEqual(sparse, {('<2@x>', '<1@x>'): 'subject',
                                   ('<3@x>', '<1@x>'): 'reply'})
+
+    def test_exact_copies_are_dropped(self):
+        nodes, _ = parse(message('1', 'Hi') * 2 + message('1', 'Hi', 'Different'))
+        self.assertEqual([n.message_id for n in nodes], ['<1@x>', '<1@x>#2'])
+
+    def test_empty_ids_are_replaced(self):
+        text = message('1', 'A') + message('2', 'B') + message('1', 'A')
+        nodes, _ = parse(text.replace('<1@x>', '<>').replace('<2@x>', '< >'))
+        self.assertEqual([n.message_id for n in nodes], ['generated-1', 'generated-2'])
+
+    def test_reply_to_shared_id_uses_closest_earlier_message(self):
+        reply = 'In-Reply-To: <1@x>\n'
+        nodes, edges = parse(message('1', 'A') + message('2', 'B', extra=reply)
+                             + message('1', 'C') + message('3', 'D', extra=reply)
+                             + message('1', 'E'))
+        self.assertEqual(edges, {('<2@x>', '<1@x>'), ('<3@x>', '<1@x>#2')})
+        self.assertEqual(nodes[3].in_reply_to, '<1@x>#2')
 
     def test_date_filenames(self):
         for date in ('Mon, 21 Sep 1992 13:24:27 +0000', '21 Sep 1992 13:24:27 GMT'):
