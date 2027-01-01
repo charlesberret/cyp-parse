@@ -50,6 +50,17 @@ class SplitterTests(unittest.TestCase):
         self.assertEqual(edges, {('<2@x>', '<1@x>'), ('<3@x>', '<2@x>'),
                                  ('<4@x>', '<1@x>'), ('<5@x>', '<4@x>')})
 
+    def test_edge_basis(self):
+        nodes, _ = parse(message('1', 'Hi') + message('2', 'Re: Hi')
+                         + message('3', 'Re: Hi', extra='In-Reply-To: <1@x>\n'))
+        dense = {(e.source, e.target): e.basis for e in build_edges(nodes)}
+        self.assertEqual(dense, {('<2@x>', '<1@x>'): 'subject',
+                                 ('<3@x>', '<1@x>'): 'reply',
+                                 ('<3@x>', '<2@x>'): 'subject'})
+        sparse = {(e.source, e.target): e.basis for e in build_edges(nodes, sparse=True)}
+        self.assertEqual(sparse, {('<2@x>', '<1@x>'): 'subject',
+                                  ('<3@x>', '<1@x>'): 'reply'})
+
     def test_date_filenames(self):
         for date in ('Mon, 21 Sep 1992 13:24:27 +0000', '21 Sep 1992 13:24:27 GMT'):
             self.assertEqual(date_to_filename(date), '21_Sep_1992_13-24-27')
