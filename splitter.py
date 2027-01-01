@@ -12,7 +12,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Optional
 
-from splitter_csv import parse_message, split_messages
+from splitter_csv import parse_message, read_archive, split_messages
 
 
 def parse_arguments() -> argparse.Namespace:
@@ -76,10 +76,7 @@ def main() -> None:
     output_dir.mkdir(parents=True, exist_ok=True)
 
     # Read and split the file
-    with open(input_path, 'r', encoding='utf-8', errors='replace') as f:
-        ftext = f.read()
-
-    messages = split_messages(ftext)
+    messages = split_messages(read_archive(input_path))
 
     processed_count = 0
     skipped_count = 0
