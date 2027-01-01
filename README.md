@@ -17,4 +17,7 @@ Add `--sparse` to `splitter_csv.py` to give each message at most one edge: to th
 message it replies to or, if that is unknown or not in the archive, to the previous
 message with the same subject. This is closer to who answered whom.
 
+The `Basis` column in the edges file is `reply` for links from an `In-Reply-To`
+header and `subject` for links inferred from matching subjects.
+
 Run the tests with `python3 -m unittest`.
