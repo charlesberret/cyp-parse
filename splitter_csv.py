@@ -15,6 +15,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
+# Placeholder the archives use for messages sent without a subject
+NO_SUBJECT = 'no subject'
+
 
 @dataclass
 class EmailNode:
@@ -69,40 +72,36 @@ def parse_arguments() -> argparse.Namespace:
         default='.',
         help='Directory to save output files (default: current directory)'
     )
+    parser.add_argument(
+        '--sparse',
+        action='store_true',
+        help='Link each message only to the one it replies to, falling back to '
+             'the previous message with the same subject'
+    )
     return parser.parse_args()
 
 
-def extract_field(message: str, field_name: str) -> Optional[str]:
+def parse_message(message: str) -> tuple[dict[str, str], str]:
     """
-    Extract a header field value from an email message.
+    Separate an email into its headers and body.
 
-    Args:
-        message: The raw email message text.
-        field_name: The header field name (e.g., 'From', 'Date', 'Subject').
-
-    Returns:
-        The field value, or None if not found.
-    """
-    match = re.search(rf'{field_name}: (.*)\n', message)
-    if match:
-        return match.group(1).strip()
-    return None
-
-
-def extract_plain_text_content(message: str) -> str:
-    """
-    Extract plain text content from an email message.
+    Only the block before the first blank line is treated as headers, so
+    headers quoted or forwarded in the body are never mistaken for real ones.
 
     Args:
         message: The raw email message text.
 
     Returns:
-        The plain text body of the email, or empty string if extraction fails.
+        A dict of header values keyed by lowercase name, and the body text.
     """
-    match = re.search(r'From: .*Content-Type: text/plain(.*)', message, flags=re.DOTALL)
-    if match:
-        return match.group(1).strip()
-    return ''
+    head, _, body = message.lstrip('\n').partition('\n\n')
+    headers: dict[str, str] = {}
+    # Unfold continuation lines, which start with whitespace
+    for line in re.sub(r'\n[ \t]+', ' ', head).split('\n'):
+        name, colon, value = line.partition(':')
+        if colon:
+            headers.setdefault(name.lower(), value.strip())
+    return headers, body.strip()
 
 
 def split_messages(file_text: str) -> list[str]:
@@ -115,7 +114,7 @@ def split_messages(file_text: str) -> list[str]:
     Returns:
         A list of individual email messages.
     """
-    return re.split(r'From .*@.* \d{2}:\d{2}:\d{2} \d{4}', file_text)
+    return re.split(r'^From .*@.* \d{2}:\d{2}:\d{2} \d{4}$', file_text, flags=re.MULTILINE)
 
 
 def normalize_subject(subject: str) -> str:
@@ -147,46 +146,49 @@ def parse_email_message(message: str, index: int) -> Optional[EmailNode]:
     Returns:
         An EmailNode object, or None if essential fields are missing.
     """
-    # Check for date (required field)
-    date = extract_field(message, 'Date')
+    headers, body = parse_message(message)
+
+    # Date is required
+    date = headers.get('date')
     if not date:
         return None
 
-    # Extract message ID (generate one if missing)
-    message_id = extract_field(message, 'Message-ID')
-    if not message_id:
-        message_id = f"generated-{index}"
-
-    # Extract other fields with defaults
-    from_author = extract_field(message, 'From') or 'Unknown'
-    to_author = extract_field(message, 'To') or ''
-    subject = extract_field(message, 'Subject') or ''
-    in_reply_to = extract_field(message, 'In-Reply-To') or ''
-    body = extract_plain_text_content(message)
+    # Reduce In-Reply-To to the bare message ID when it contains one, since
+    # mail clients often add text such as "Your message of ..." around it
+    in_reply_to = headers.get('in-reply-to', '')
+    reply_id = re.search(r'<[^<>\s]+@[^<>\s]+>', in_reply_to)
+    if reply_id:
+        in_reply_to = reply_id.group(0)
 
     return EmailNode(
-        message_id=message_id,
+        message_id=headers.get('message-id') or f"generated-{index}",
         index=index,
-        from_author=from_author,
+        from_author=headers.get('from') or 'Unknown',
         date=date,
-        to_author=to_author,
-        subject=subject,
+        to_author=headers.get('to', ''),
+        subject=headers.get('subject', ''),
         in_reply_to=in_reply_to,
         body=body
     )
 
 
-def build_edges(nodes: list[EmailNode]) -> list[EmailEdge]:
+def build_edges(nodes: list[EmailNode], sparse: bool = False) -> list[EmailEdge]:
     """
     Build edges between email nodes based on threading relationships.
 
-    Uses O(n) dictionary lookups instead of O(n²) nested loops.
+    By default, every message links to all earlier messages with the same
+    subject, so edges grow with the square of the size of each thread. In sparse
+    mode, each message has at most one edge: to the message it replies to or, if
+    that is unknown or not in the archive, to the previous one on the subject.
+
     Edges are created based on:
     1. Message-ID to In-Reply-To matching (explicit threading)
-    2. Normalized subject matching (implicit threading)
+    2. Normalized subject matching (implicit threading), except for messages
+       with no subject, which are otherwise unrelated
 
     Args:
-        nodes: List of EmailNode objects.
+        nodes: List of EmailNode objects, in archive order.
+        sparse: Whether to link each message to at most one other.
 
     Returns:
         List of EmailEdge objects representing relationships.
@@ -200,7 +202,7 @@ def build_edges(nodes: list[EmailNode]) -> list[EmailEdge]:
 
     for node in nodes:
         normalized = normalize_subject(node.subject)
-        if normalized:
+        if normalized and normalized != NO_SUBJECT:
             if normalized not in subject_to_nodes:
                 subject_to_nodes[normalized] = []
             subject_to_nodes[normalized].append(node)
@@ -212,18 +214,28 @@ def build_edges(nodes: list[EmailNode]) -> list[EmailEdge]:
             edges.append(EmailEdge(source=source_id, target=target_id))
             seen_edges.add(edge_key)
 
+    previous_on_subject: dict[str, EmailNode] = {}
+
     for node in nodes:
         # Check for explicit In-Reply-To threading
-        if node.in_reply_to and node.in_reply_to in id_to_node:
+        has_parent = node.in_reply_to in id_to_node and node.in_reply_to != node.message_id
+        if has_parent:
             add_edge(node.message_id, node.in_reply_to)
 
         # Check for subject-based threading
         normalized = normalize_subject(node.subject)
-        if normalized and normalized in subject_to_nodes:
-            for related_node in subject_to_nodes[normalized]:
-                # Only link to earlier messages (by index) to avoid duplicates
-                if related_node.index < node.index:
-                    add_edge(node.message_id, related_node.message_id)
+        if sparse:
+            if not has_parent and normalized in previous_on_subject:
+                add_edge(node.message_id, previous_on_subject[normalized].message_id)
+            if normalized in subject_to_nodes:
+                previous_on_subject[normalized] = node
+            continue
+
+        for related_node in subject_to_nodes.get(normalized, []):
+            # Only link to earlier messages (by index) to avoid duplicates
+            if related_node.index >= node.index:
+                break
+            add_edge(node.message_id, related_node.message_id)
 
     return edges
 
@@ -290,7 +302,7 @@ def main() -> None:
             skipped_count += 1
 
     # Build edges between nodes
-    all_edges = build_edges(all_nodes)
+    all_edges = build_edges(all_nodes, sparse=args.sparse)
 
     # Write nodes CSV
     with open(nodefile, 'w', encoding='utf-8', newline='') as nf:
