@@ -1,7 +1,7 @@
 import unittest
 
 from splitter import date_to_filename
-from splitter_csv import build_edges, parse_email_message, split_messages
+from splitter_csv import build_edges, decode_line, parse_email_message, split_messages
 
 SEP = 'From a@example.com Mon, 21 Sep 92 13:24:27 1992\n'
 
@@ -25,6 +25,16 @@ class SplitterTests(unittest.TestCase):
         self.assertEqual(nodes[0].body, body)
         self.assertEqual((nodes[0].to_author, nodes[0].in_reply_to), ('', ''))
         self.assertEqual(nodes[0].message_id, '<1@x>')
+
+    def test_separator_without_from_header_stays_in_body(self):
+        body = f'Forwarded:\n\n{SEP}Subject: Press release\n\nText'
+        nodes, _ = parse(message('1', 'Hi', body) + message('2', 'Other'))
+        self.assertEqual([n.body for n in nodes], [body, 'Hello'])
+
+    def test_decoding(self):
+        self.assertEqual(decode_line('dépôt'.encode('utf-8')), 'dépôt')
+        self.assertEqual(decode_line('dépôt •'.encode('cp1252')), 'dépôt •')
+        self.assertEqual(decode_line(b'\xe9\x81'), 'é\x81')
 
     def test_in_reply_to_is_not_read_as_to(self):
         nodes, edges = parse(message('1', 'Hi') + message(

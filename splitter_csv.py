@@ -82,6 +82,33 @@ def parse_arguments() -> argparse.Namespace:
     return parser.parse_args()
 
 
+def decode_line(line: bytes) -> str:
+    """
+    Decode a line as UTF-8, or as Windows-1252 if it isn't valid UTF-8.
+
+    The few bytes Windows-1252 leaves undefined are read as Latin-1, so no
+    input is ever lost.
+    """
+    try:
+        return line.decode('utf-8')
+    except UnicodeDecodeError:
+        return ''.join(bytes([b]).decode('cp1252', errors='ignore') or chr(b) for b in line)
+
+
+def read_archive(path: Path) -> str:
+    """
+    Read an archive whose messages may use different text encodings.
+
+    Args:
+        path: Path to the mailing list archive file.
+
+    Returns:
+        The archive text, with line endings normalized to newlines.
+    """
+    text = '\n'.join(decode_line(line) for line in path.read_bytes().split(b'\n'))
+    return text.replace('\r\n', '\n').replace('\r', '\n')
+
+
 def parse_message(message: str) -> tuple[dict[str, str], str]:
     """
     Separate an email into its headers and body.
@@ -109,13 +136,16 @@ def split_messages(file_text: str) -> list[str]:
     """
     Split a mailing list archive into individual messages.
 
+    A separator counts only if a From: header follows it, since message bodies
+    sometimes quote separator lines.
+
     Args:
         file_text: The full text of the mailing list archive.
 
     Returns:
         A list of individual email messages.
     """
-    return re.split(r'^From .*@.* \d{2}:\d{2}:\d{2} \d{4}$', file_text, flags=re.MULTILINE)
+    return re.split(r'^From .*@.* \d{2}:\d{2}:\d{2} \d{4}$(?=\n+From: )', file_text, flags=re.MULTILINE)
 
 
 def normalize_subject(subject: str) -> str:
@@ -284,10 +314,7 @@ def main() -> None:
     edgefile = output_dir / f"{basename}_edges.csv"
 
     # Read and split the file
-    with open(input_path, 'r', encoding='utf-8', errors='replace') as f:
-        ftext = f.read()
-
-    messages = split_messages(ftext)
+    messages = split_messages(read_archive(input_path))
 
     # Parse all messages into nodes
     all_nodes: list[EmailNode] = []
