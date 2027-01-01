@@ -175,7 +175,8 @@ def parse_email_message(message: str, index: int) -> Optional[EmailNode]:
         index: The message index for ID purposes.
 
     Returns:
-        An EmailNode object, or None if essential fields are missing.
+        An EmailNode object, or None if essential fields are missing. Its
+        message_id is empty if the message had none; see clean_repeated_ids.
     """
     headers, body = parse_message(message)
 
@@ -191,8 +192,13 @@ def parse_email_message(message: str, index: int) -> Optional[EmailNode]:
     if reply_id:
         in_reply_to = reply_id.group(0)
 
+    # Some mailers, mostly for spam, send an empty ID such as "<>"
+    message_id = headers.get('message-id', '')
+    if not message_id.strip('<> '):
+        message_id = ''
+
     return EmailNode(
-        message_id=headers.get('message-id') or f"generated-{index}",
+        message_id=message_id,
         index=index,
         from_author=headers.get('from') or 'Unknown',
         date=date,
@@ -201,6 +207,48 @@ def parse_email_message(message: str, index: int) -> Optional[EmailNode]:
         in_reply_to=in_reply_to,
         body=body
     )
+
+
+def clean_repeated_ids(nodes: list[EmailNode]) -> list[EmailNode]:
+    """
+    Drop exact copies and give every other message a unique ID.
+
+    Messages without an ID get one generated from their position.
+    The first message with an ID keeps it, and later ones get a numbered suffix
+    such as '<id>#2'. A reply to a shared ID is pointed at the closest earlier
+    message that had it or, if there is none, at the first one.
+
+    Args:
+        nodes: List of EmailNode objects, in archive order. Modified in place.
+
+    Returns:
+        The nodes that remain, each with a unique message_id.
+    """
+    seen: set[tuple[str, ...]] = set()
+    by_id: dict[str, list[EmailNode]] = {}
+    kept: list[EmailNode] = []
+
+    for node in nodes:
+        key = (node.message_id, node.from_author, node.date, node.subject,
+               ' '.join(node.body.split()))
+        if key not in seen:
+            seen.add(key)
+            kept.append(node)
+            node.message_id = node.message_id or f"generated-{node.index}"
+            by_id.setdefault(node.message_id, []).append(node)
+
+    shared = {message_id: group for message_id, group in by_id.items() if len(group) > 1}
+    for group in shared.values():
+        for number, node in enumerate(group[1:], start=2):
+            node.message_id = f"{node.message_id}#{number}"
+
+    for node in kept:
+        candidates = [n for n in shared.get(node.in_reply_to, []) if n is not node]
+        if candidates:
+            earlier = [n for n in candidates if n.index < node.index]
+            node.in_reply_to = (earlier[-1] if earlier else candidates[0]).message_id
+
+    return kept
 
 
 def build_edges(nodes: list[EmailNode], sparse: bool = False) -> list[EmailEdge]:
@@ -330,6 +378,9 @@ def main() -> None:
         else:
             skipped_count += 1
 
+    parsed_count = len(all_nodes)
+    all_nodes = clean_repeated_ids(all_nodes)
+
     # Build edges between nodes
     all_edges = build_edges(all_nodes, sparse=args.sparse)
 
@@ -348,7 +399,8 @@ def main() -> None:
         for edge in all_edges:
             writer.writerow(edge.to_row())
 
-    print(f"Processed {len(all_nodes)} messages, skipped {skipped_count}.")
+    print(f"Processed {len(all_nodes)} messages, skipped {skipped_count}, "
+          f"dropped {parsed_count - len(all_nodes)} exact copies.")
     print(f"Found {len(all_edges)} edges (relationships).")
     print(f"Output: {nodefile}, {edgefile}")
 
